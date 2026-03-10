@@ -21,10 +21,16 @@ A local-first Windows desktop application that monitors Polymarket markets by to
 - PnL is tracked but no real funds are at risk
 
 **Live Mode** (disabled by default):
-- Requires `POLY_PRIVATE_KEY`, `POLY_API_KEY`, `POLY_API_SECRET`, `POLY_PASSPHRASE` in `.env`
+- Requires at minimum `POLY_PRIVATE_KEY` in `.env` (API key/secret/passphrase can be derived automatically)
+- Uses `py-clob-client` to place real limit orders on the Polymarket CLOB
 - Shows a red warning banner in the UI
-- Has a kill switch to halt all trading
-- Not implemented in this MVP — architecture is ready for extension
+- Has a kill switch to halt all trading instantly
+- Enforces per-market cooldowns, max open orders, max slippage, and daily loss limits
+- Optionally cancels all open orders on shutdown
+- Reconciles open orders and positions on startup for crash recovery
+- Live Status panel shows connection state, wallet address, and open order/position counts
+- "Test Live Connection" button verifies authenticated connectivity
+- "Cancel All Live Orders" button with confirmation dialog
 
 > **WARNING**: Paper trading results do not guarantee live trading performance. Markets are unpredictable and past wallet performance is not a reliable indicator of future results.
 
@@ -170,6 +176,36 @@ CONSENSUS_THRESHOLD=0.80
 MIN_INDEPENDENT_WALLETS=4
 ```
 
+## Live Trading Setup
+
+> **DANGER**: Live trading uses real funds. Test thoroughly in paper mode first.
+
+1. Set your private key in `.env`:
+   ```env
+   POLY_PRIVATE_KEY=0xYourPrivateKeyHere
+   ```
+
+2. Optionally set explicit API credentials (if omitted, they are derived from the private key):
+   ```env
+   POLY_API_KEY=your_api_key
+   POLY_API_SECRET=your_api_secret
+   POLY_PASSPHRASE=your_passphrase
+   ```
+
+3. For proxy/Magic wallets, also set:
+   ```env
+   POLY_SIGNATURE_TYPE=1
+   POLY_FUNDER_ADDRESS=0xYourPolymarketProfileAddress
+   ```
+
+4. Go to the **Settings** tab and click **Test Live Connection** to verify connectivity.
+
+5. Check the **Enable Live Trading** checkbox and click **Save Settings**.
+
+6. Restart the app. Live mode will arm automatically and show a red banner.
+
+**EOA users**: Ensure token allowances are already set for the Polymarket CTF Exchange contract before placing live orders. The app does not manage onchain approvals.
+
 ## Configuration Reference
 
 | Setting | Default | Description |
@@ -184,6 +220,13 @@ MIN_INDEPENDENT_WALLETS=4
 | `MAX_OPEN_POSITIONS` | `10` | Maximum simultaneous open positions |
 | `MAX_DAILY_LOSS` | `100.0` | Daily loss limit in USD |
 | `SIGNAL_COOLDOWN_SECONDS` | `1800` | Minimum seconds between signals per market |
+| `LIVE_ORDER_TYPE` | `GTC` | Order type: GTC, FOK, or FAK |
+| `LIVE_DEFAULT_SIZE` | `5.0` | Default live position size in shares |
+| `LIVE_MAX_SLIPPAGE_BPS` | `100` | Max price slippage in basis points |
+| `LIVE_STALE_ORDER_SECONDS` | `300` | Cancel orders older than this |
+| `LIVE_MAX_OPEN_ORDERS` | `10` | Maximum simultaneous live orders |
+| `LIVE_CANCEL_ON_SHUTDOWN` | `true` | Cancel open orders when app closes |
+| `LIVE_REQUIRE_CONFIRMATION` | `false` | Require manual confirmation per order |
 
 ## License
 

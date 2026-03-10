@@ -1,9 +1,9 @@
-"""Settings tab - editable application configuration."""
+"""Settings tab - editable application configuration with Live Status panel."""
 from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -18,10 +18,15 @@ logger = logging.getLogger(__name__)
 class SettingsTab(QWidget):
     """Tab for viewing and editing application settings."""
 
-    def __init__(self, parent=None):
+    def __init__(self, async_runner=None, parent=None):
         super().__init__(parent)
+        self._async_runner = async_runner
         self._setup_ui()
         self._load_settings()
+
+        self._live_status_timer = QTimer(self)
+        self._live_status_timer.timeout.connect(self._refresh_live_status)
+        self._live_status_timer.start(5000)
 
     def _setup_ui(self):
         outer_layout = QVBoxLayout(self)
@@ -31,6 +36,47 @@ class SettingsTab(QWidget):
         scroll.setWidgetResizable(True)
         scroll_widget = QWidget()
         layout = QVBoxLayout(scroll_widget)
+
+        # --- Live Status Panel ---
+        live_group = QGroupBox("Live Trading Status")
+        live_group.setStyleSheet("QGroupBox { border: 2px solid #b30000; }")
+        live_layout = QVBoxLayout(live_group)
+
+        self._live_status_label = QLabel("LIVE DISABLED")
+        self._live_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._live_status_label.setStyleSheet(
+            "font-size: 16px; font-weight: bold; padding: 8px; "
+            "background-color: #16213e; border-radius: 4px;"
+        )
+        live_layout.addWidget(self._live_status_label)
+
+        live_info = QFormLayout()
+        self._live_wallet_label = QLabel("—")
+        live_info.addRow("Wallet / Funder:", self._live_wallet_label)
+        self._live_cred_label = QLabel("—")
+        live_info.addRow("Credential Status:", self._live_cred_label)
+        self._live_conn_label = QLabel("—")
+        live_info.addRow("Connection Test:", self._live_conn_label)
+        self._live_orders_label = QLabel("—")
+        live_info.addRow("Open Live Orders:", self._live_orders_label)
+        self._live_positions_label = QLabel("—")
+        live_info.addRow("Open Live Positions:", self._live_positions_label)
+        live_layout.addLayout(live_info)
+
+        live_btn_layout = QHBoxLayout()
+        self._test_conn_btn = QPushButton("Test Live Connection")
+        self._test_conn_btn.clicked.connect(self._on_test_connection)
+        live_btn_layout.addWidget(self._test_conn_btn)
+
+        self._cancel_all_btn = QPushButton("Cancel All Live Orders")
+        self._cancel_all_btn.setStyleSheet(
+            "background-color: #b30000; color: white; font-weight: bold;"
+        )
+        self._cancel_all_btn.clicked.connect(self._on_cancel_all_orders)
+        live_btn_layout.addWidget(self._cancel_all_btn)
+        live_layout.addLayout(live_btn_layout)
+
+        layout.addWidget(live_group)
 
         # --- Topics ---
         topics_group = QGroupBox("Topic Filters")
@@ -119,6 +165,40 @@ class SettingsTab(QWidget):
 
         layout.addWidget(paper_group)
 
+        # --- Live Trading Config ---
+        live_cfg_group = QGroupBox("Live Trading Configuration")
+        live_cfg_form = QFormLayout(live_cfg_group)
+
+        self._live_size_spin = QDoubleSpinBox()
+        self._live_size_spin.setRange(0.01, 10000.0)
+        self._live_size_spin.setSingleStep(1.0)
+        self._live_size_spin.setDecimals(2)
+        self._live_size_spin.setPrefix("$")
+        live_cfg_form.addRow("Live Default Size:", self._live_size_spin)
+
+        self._live_slippage_spin = QSpinBox()
+        self._live_slippage_spin.setRange(0, 1000)
+        self._live_slippage_spin.setSuffix(" bps")
+        live_cfg_form.addRow("Max Slippage:", self._live_slippage_spin)
+
+        self._live_max_orders_spin = QSpinBox()
+        self._live_max_orders_spin.setRange(1, 100)
+        live_cfg_form.addRow("Max Open Orders:", self._live_max_orders_spin)
+
+        self._live_stale_spin = QSpinBox()
+        self._live_stale_spin.setRange(10, 86400)
+        self._live_stale_spin.setSuffix(" seconds")
+        live_cfg_form.addRow("Stale Order Timeout:", self._live_stale_spin)
+
+        self._live_cancel_shutdown_check = QCheckBox("Cancel open orders on shutdown")
+        live_cfg_form.addRow(self._live_cancel_shutdown_check)
+
+        self._live_order_type_combo = QComboBox()
+        self._live_order_type_combo.addItems(["GTC", "FOK", "FAK"])
+        live_cfg_form.addRow("Order Type:", self._live_order_type_combo)
+
+        layout.addWidget(live_cfg_group)
+
         # --- Polling ---
         polling_group = QGroupBox("Polling Intervals")
         polling_form = QFormLayout(polling_group)
@@ -206,6 +286,15 @@ class SettingsTab(QWidget):
         self._target_profit_spin.setValue(settings.paper_target_profit_pct)
         self._stop_loss_spin.setValue(settings.paper_stop_loss_pct)
 
+        self._live_size_spin.setValue(settings.live_default_size)
+        self._live_slippage_spin.setValue(settings.live_max_slippage_bps)
+        self._live_max_orders_spin.setValue(settings.live_max_open_orders)
+        self._live_stale_spin.setValue(settings.live_stale_order_seconds)
+        self._live_cancel_shutdown_check.setChecked(settings.live_cancel_on_shutdown)
+        idx = self._live_order_type_combo.findText(settings.live_order_type)
+        if idx >= 0:
+            self._live_order_type_combo.setCurrentIndex(idx)
+
         self._market_refresh_spin.setValue(settings.market_refresh_seconds)
         self._wallet_refresh_spin.setValue(settings.wallet_refresh_seconds)
         self._metric_recalc_spin.setValue(settings.metric_recalc_seconds)
@@ -214,6 +303,7 @@ class SettingsTab(QWidget):
         self._live_enabled_check.setChecked(settings.app_mode == "live")
 
         self._update_kill_switch_display(settings.kill_switch_active)
+        self._refresh_live_status()
 
     def _save_settings(self):
         try:
@@ -234,6 +324,13 @@ class SettingsTab(QWidget):
             settings.paper_target_profit_pct = self._target_profit_spin.value()
             settings.paper_stop_loss_pct = self._stop_loss_spin.value()
 
+            settings.live_default_size = self._live_size_spin.value()
+            settings.live_max_slippage_bps = self._live_slippage_spin.value()
+            settings.live_max_open_orders = self._live_max_orders_spin.value()
+            settings.live_stale_order_seconds = self._live_stale_spin.value()
+            settings.live_cancel_on_shutdown = self._live_cancel_shutdown_check.isChecked()
+            settings.live_order_type = self._live_order_type_combo.currentText()
+
             settings.market_refresh_seconds = self._market_refresh_spin.value()
             settings.wallet_refresh_seconds = self._wallet_refresh_spin.value()
             settings.metric_recalc_seconds = self._metric_recalc_spin.value()
@@ -244,8 +341,8 @@ class SettingsTab(QWidget):
                 if not settings.live_credentials_present:
                     QMessageBox.warning(
                         self, "Cannot Enable Live Mode",
-                        "Live trading requires POLY_PRIVATE_KEY, POLY_API_KEY, "
-                        "POLY_API_SECRET, and POLY_PASSPHRASE in .env"
+                        "Live trading requires at minimum POLY_PRIVATE_KEY in .env. "
+                        "API key/secret/passphrase can be derived if missing."
                     )
                     self._live_enabled_check.setChecked(False)
                 else:
@@ -279,3 +376,125 @@ class SettingsTab(QWidget):
             self._kill_switch_btn.setObjectName("killSwitch")
             self._kill_status_label.setText("Kill switch: INACTIVE")
             self._kill_status_label.setStyleSheet("color: #44ff44;")
+
+    # ---- Live Status Panel ----
+
+    def _refresh_live_status(self):
+        """Update the live trading status indicators."""
+        try:
+            settings = get_settings()
+
+            if settings.app_mode != "live":
+                self._live_status_label.setText("LIVE DISABLED")
+                self._live_status_label.setStyleSheet(
+                    "font-size: 16px; font-weight: bold; padding: 8px; "
+                    "background-color: #16213e; color: #a0a0b0; border-radius: 4px;"
+                )
+                self._live_wallet_label.setText("—")
+                self._live_cred_label.setText("Not configured")
+                self._live_conn_label.setText("—")
+                self._live_orders_label.setText("—")
+                self._live_positions_label.setText("—")
+                return
+
+            self._live_status_label.setText("LIVE ARMED" if settings.live_credentials_present else "LIVE MODE (no key)")
+            self._live_status_label.setStyleSheet(
+                "font-size: 16px; font-weight: bold; padding: 8px; "
+                "background-color: #b30000; color: #ffffff; border-radius: 4px;"
+            )
+
+            if settings.poly_funder_address:
+                addr = settings.poly_funder_address
+                self._live_wallet_label.setText(f"{addr[:10]}...{addr[-6:]}" if len(addr) > 20 else addr)
+            elif settings.poly_private_key:
+                self._live_wallet_label.setText("(derived from private key)")
+            else:
+                self._live_wallet_label.setText("NOT SET")
+
+            if settings.live_api_creds_present:
+                self._live_cred_label.setText("Explicit API key/secret/passphrase")
+                self._live_cred_label.setStyleSheet("color: #44ff44;")
+            elif settings.poly_private_key:
+                self._live_cred_label.setText("Will derive from private key")
+                self._live_cred_label.setStyleSheet("color: #ffaa00;")
+            else:
+                self._live_cred_label.setText("MISSING")
+                self._live_cred_label.setStyleSheet("color: #ff4444;")
+
+            from app.providers.clob_client import get_authenticated_clob_client
+            auth = get_authenticated_clob_client()
+            if auth.is_ready:
+                self._live_conn_label.setText("Connected")
+                self._live_conn_label.setStyleSheet("color: #44ff44;")
+            else:
+                self._live_conn_label.setText("Not connected")
+                self._live_conn_label.setStyleSheet("color: #ff4444;")
+
+            from app.services.live_helpers import get_live_open_order_count, get_live_open_position_count
+            self._live_orders_label.setText(str(get_live_open_order_count()))
+            self._live_positions_label.setText(str(get_live_open_position_count()))
+
+        except Exception as exc:
+            logger.debug("Live status refresh error: %s", exc)
+
+    def _on_test_connection(self):
+        """Run a live connectivity test."""
+        settings = get_settings()
+        if not settings.poly_private_key:
+            QMessageBox.warning(self, "No Private Key", "POLY_PRIVATE_KEY is not set in .env")
+            return
+
+        from app.providers.clob_client import get_authenticated_clob_client
+        auth = get_authenticated_clob_client()
+
+        if not auth.is_ready:
+            ok = auth.initialize()
+            if not ok:
+                QMessageBox.critical(
+                    self, "Init Failed",
+                    f"Failed to initialize authenticated client:\n{auth.init_error}"
+                )
+                return
+
+        success, msg = auth.test_connectivity()
+        if success:
+            addr = auth.get_account_address() or "unknown"
+            QMessageBox.information(
+                self, "Connection OK",
+                f"Authenticated connection successful.\nWallet: {addr}"
+            )
+        else:
+            QMessageBox.critical(self, "Connection Failed", f"Test failed:\n{msg}")
+
+        self._refresh_live_status()
+
+    def _on_cancel_all_orders(self):
+        """Cancel all open live orders (with confirmation)."""
+        reply = QMessageBox.warning(
+            self,
+            "Cancel All Live Orders",
+            "Are you sure you want to cancel ALL open live orders?\n\n"
+            "This action cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        from app.providers.clob_client import get_authenticated_clob_client
+        auth = get_authenticated_clob_client()
+
+        if not auth.is_ready:
+            QMessageBox.warning(self, "Not Connected", "Authenticated client is not initialized.")
+            return
+
+        try:
+            resp = auth.cancel_all_orders()
+            QMessageBox.information(
+                self, "Orders Cancelled",
+                f"Cancel all request sent.\nResponse: {str(resp)[:200]}"
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Error", f"Failed to cancel orders:\n{exc}")
+
+        self._refresh_live_status()
