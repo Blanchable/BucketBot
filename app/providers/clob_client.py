@@ -306,3 +306,11 @@ def get_authenticated_clob_client() -> AuthenticatedClobClient:
     if _auth_client is None:
         _auth_client = AuthenticatedClobClient()
     return _auth_client
+
+
+def reset_authenticated_clob_client() -> None:
+    """Discard the current singleton so the next call re-initializes with fresh settings."""
+    global _auth_client
+    if _auth_client is not None:
+        logger.info("AuthenticatedClobClient: singleton reset (credentials changed)")
+    _auth_client = None
