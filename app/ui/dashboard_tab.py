@@ -86,6 +86,8 @@ class DashboardTab(QWidget):
         self._card_open_pos = StatCard("Open Positions")
         self._card_pnl = StatCard("Paper PnL Today")
         self._card_status = StatCard("Status", "Running")
+        self._card_live_orders = StatCard("Live Orders")
+        self._card_live_pnl = StatCard("Live PnL Today")
 
         cards_layout.addWidget(self._card_markets, 0, 0)
         cards_layout.addWidget(self._card_wallets, 0, 1)
@@ -93,6 +95,8 @@ class DashboardTab(QWidget):
         cards_layout.addWidget(self._card_open_pos, 1, 0)
         cards_layout.addWidget(self._card_pnl, 1, 1)
         cards_layout.addWidget(self._card_status, 1, 2)
+        cards_layout.addWidget(self._card_live_orders, 2, 0)
+        cards_layout.addWidget(self._card_live_pnl, 2, 1)
 
         layout.addLayout(cards_layout)
 
@@ -127,8 +131,17 @@ class DashboardTab(QWidget):
             self._card_pnl.set_value(fmt_usd(daily_pnl))
 
             settings = get_settings()
-            status = "KILLED" if settings.kill_switch_active else "Running"
+            if settings.kill_switch_active:
+                status = "KILLED"
+            elif settings.is_live:
+                status = "LIVE"
+            else:
+                status = "Running"
             self._card_status.set_value(status)
+
+            from app.services.live_helpers import get_live_open_order_count, get_live_daily_pnl
+            self._card_live_orders.set_value(fmt_int(get_live_open_order_count()))
+            self._card_live_pnl.set_value(fmt_usd(get_live_daily_pnl()))
 
             signals = SignalEngineService.get_recent_signals(limit=10)
             self._signals_table.setRowCount(len(signals))

@@ -7,8 +7,12 @@ import logging
 from app.config.settings import get_settings
 from app.services.bot_filter_service import BotFilterService
 from app.services.cluster_detection_service import ClusterDetectionService
+from app.services.live_execution_service import LiveExecutionService
+from app.services.live_helpers import (
+    check_live_readiness, reconcile_open_orders, reconcile_positions,
+)
 from app.services.market_discovery_service import MarketDiscoveryService
-from app.services.paper_execution_service import PaperExecutionService
+from app.services.paper_execution_service import ExecutionInterface, PaperExecutionService
 from app.services.price_service import PriceService
 from app.services.signal_engine_service import SignalEngineService
 from app.services.telemetry_service import get_telemetry
@@ -30,14 +34,26 @@ class BackgroundScheduler:
         self._cluster_svc = ClusterDetectionService()
         self._signal_svc = SignalEngineService()
         self._paper_exec = PaperExecutionService()
+        self._live_exec = LiveExecutionService()
         self._price_svc = PriceService()
         self._bot_svc = BotFilterService()
         self._telemetry = get_telemetry()
+
+    def _get_executor(self) -> ExecutionInterface:
+        """Return the active execution adapter based on current settings."""
+        settings = get_settings()
+        if settings.is_live and self._live_exec.is_armed:
+            return self._live_exec
+        return self._paper_exec
 
     async def start(self) -> None:
         """Launch all background loops."""
         self._running = True
         logger.info("Background scheduler starting")
+
+        settings = get_settings()
+        if settings.is_live:
+            await self._arm_live_executor()
 
         self._tasks = [
             asyncio.create_task(self._market_loop()),
@@ -50,12 +66,51 @@ class BackgroundScheduler:
         ]
 
     async def stop(self) -> None:
-        """Cancel all background tasks."""
+        """Cancel all background tasks and shut down live executor if armed."""
         self._running = False
+
+        if self._live_exec.is_armed:
+            try:
+                await self._live_exec.shutdown()
+            except Exception as exc:
+                logger.error("Live executor shutdown error: %s", exc)
+
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         logger.info("Background scheduler stopped")
+
+    async def _arm_live_executor(self) -> None:
+        """Validate live credentials and arm the executor, falling back safely."""
+        result = check_live_readiness()
+
+        for w in result.warnings:
+            logger.warning("Live readiness warning: %s", w)
+
+        if not result.ready:
+            for e in result.errors:
+                logger.error("Live readiness error: %s", e)
+            logger.error(
+                "LIVE MODE REQUESTED but readiness checks failed — "
+                "falling back to safe no-trade state"
+            )
+            settings = get_settings()
+            settings.kill_switch_active = True
+            return
+
+        ok, msg = self._live_exec.arm()
+        if not ok:
+            logger.error("Failed to arm live executor: %s — activating kill switch", msg)
+            settings = get_settings()
+            settings.kill_switch_active = True
+            return
+
+        from app.providers.clob_client import get_authenticated_clob_client
+        auth = get_authenticated_clob_client()
+        reconcile_open_orders(auth)
+        reconcile_positions()
+
+        logger.warning("LIVE EXECUTION ARMED AND RECONCILED")
 
     async def _market_loop(self) -> None:
         """Periodically discover and refresh markets."""
@@ -101,16 +156,18 @@ class BackgroundScheduler:
             await asyncio.sleep(settings.metric_recalc_seconds)
 
     async def _signal_loop(self) -> None:
-        """Periodically evaluate markets for signals and paper-trade them."""
+        """Periodically evaluate markets for signals and execute via active adapter."""
         await asyncio.sleep(30)
         while self._running:
             try:
                 signals = await self._signal_svc.evaluate_all_markets()
+                executor = self._get_executor()
+                mode = "LIVE" if executor is self._live_exec else "PAPER"
                 for sig in signals:
                     try:
-                        await self._paper_exec.place_order(sig)
+                        await executor.place_order(sig)
                     except Exception as exc:
-                        logger.error("Paper execution failed for signal %s: %s", sig.id, exc)
+                        logger.error("%s execution failed for signal %s: %s", mode, sig.id, exc)
             except asyncio.CancelledError:
                 return
             except Exception as exc:
@@ -118,13 +175,18 @@ class BackgroundScheduler:
             await asyncio.sleep(30)
 
     async def _exit_check_loop(self) -> None:
-        """Periodically check paper positions for exit conditions."""
+        """Periodically check positions for exit conditions."""
         await asyncio.sleep(15)
         while self._running:
             try:
-                closed = await self._paper_exec.check_exits()
-                if closed:
-                    logger.info("Closed %d paper positions", closed)
+                paper_closed = await self._paper_exec.check_exits()
+                if paper_closed:
+                    logger.info("Closed %d paper positions", paper_closed)
+
+                if self._live_exec.is_armed:
+                    live_closed = await self._live_exec.check_exits()
+                    if live_closed:
+                        logger.info("Closed %d live positions", live_closed)
             except asyncio.CancelledError:
                 return
             except Exception as exc:

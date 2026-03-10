@@ -104,7 +104,7 @@ class MainWindow(QMainWindow):
         self._logs = LogsTab()
         self._tabs.addTab(self._logs, "Logs")
 
-        self._settings = SettingsTab()
+        self._settings = SettingsTab(async_runner=self.run_async)
         self._tabs.addTab(self._settings, "Settings")
 
         layout.addWidget(self._tabs)

@@ -52,6 +52,17 @@ class AppSettings(BaseSettings):
     poly_api_key: Optional[str] = Field(default=None)
     poly_api_secret: Optional[str] = Field(default=None)
     poly_passphrase: Optional[str] = Field(default=None)
+    poly_signature_type: int = Field(default=0, ge=0, le=2, description="0=EOA, 1=Magic, 2=Proxy")
+    poly_funder_address: Optional[str] = Field(default=None)
+
+    # Live execution
+    live_order_type: str = Field(default="GTC", description="GTC, FOK, or FAK")
+    live_default_size: float = Field(default=5.0, ge=0.01)
+    live_max_slippage_bps: int = Field(default=100, ge=0)
+    live_stale_order_seconds: int = Field(default=300, ge=10)
+    live_max_open_orders: int = Field(default=10, ge=1)
+    live_cancel_on_shutdown: bool = Field(default=True)
+    live_require_confirmation: bool = Field(default=False)
 
     # Wallet scoring weights
     win_proxy_7d_weight: float = Field(default=0.25)
@@ -120,7 +131,17 @@ class AppSettings(BaseSettings):
 
     @property
     def live_credentials_present(self) -> bool:
-        return all([self.poly_private_key, self.poly_api_key, self.poly_api_secret, self.poly_passphrase])
+        """True if at minimum a private key is available (API creds can be derived)."""
+        return bool(self.poly_private_key)
+
+    @property
+    def live_api_creds_present(self) -> bool:
+        """True if explicit API key/secret/passphrase are all set."""
+        return all([self.poly_api_key, self.poly_api_secret, self.poly_passphrase])
+
+    @property
+    def needs_proxy_config(self) -> bool:
+        return self.poly_signature_type in (1, 2)
 
     @property
     def is_live(self) -> bool:

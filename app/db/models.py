@@ -199,6 +199,67 @@ class PaperPosition(Base):
     metadata_json = Column(Text, nullable=True)
 
 
+class LiveOrder(Base):
+    __tablename__ = "live_orders"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    signal_id = Column(Integer, ForeignKey("signals.id"), nullable=True, index=True)
+    market_id = Column(Integer, ForeignKey("markets.id"), nullable=False, index=True)
+    exchange_order_id = Column(String(512), nullable=True, unique=True, index=True)
+    client_order_id = Column(String(256), nullable=True)
+    token_id = Column(String(256), nullable=False)
+    side = Column(String(16), nullable=False)
+    price = Column(Float, nullable=False)
+    size = Column(Float, nullable=False)
+    order_type = Column(String(16), default="GTC")
+    status = Column(String(32), default="pending", index=True)
+    created_at = Column(DateTime, default=func.now(), index=True)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
+    filled_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    avg_fill_price = Column(Float, nullable=True)
+    filled_size = Column(Float, default=0.0)
+    remaining_size = Column(Float, nullable=True)
+    raw_request_json = Column(Text, nullable=True)
+    raw_response_json = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+
+
+class LiveFill(Base):
+    __tablename__ = "live_fills"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    live_order_id = Column(Integer, ForeignKey("live_orders.id"), nullable=False, index=True)
+    market_id = Column(Integer, ForeignKey("markets.id"), nullable=False)
+    trade_id = Column(String(256), nullable=True, unique=True)
+    token_id = Column(String(256), nullable=True)
+    side = Column(String(16), nullable=False)
+    price = Column(Float, nullable=False)
+    size = Column(Float, nullable=False)
+    fee = Column(Float, nullable=True)
+    timestamp = Column(DateTime, default=func.now(), index=True)
+    raw_json = Column(Text, nullable=True)
+
+
+class LivePosition(Base):
+    __tablename__ = "live_positions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    market_id = Column(Integer, ForeignKey("markets.id"), nullable=False, index=True)
+    token_id = Column(String(256), nullable=False)
+    direction = Column(String(16), nullable=False)
+    opened_at = Column(DateTime, default=func.now())
+    closed_at = Column(DateTime, nullable=True)
+    entry_price = Column(Float, nullable=False)
+    exit_price = Column(Float, nullable=True)
+    size = Column(Float, nullable=False)
+    realized_pnl = Column(Float, nullable=True)
+    status = Column(String(32), default="open", index=True)
+    entry_order_id = Column(Integer, ForeignKey("live_orders.id"), nullable=True)
+    exit_order_id = Column(Integer, ForeignKey("live_orders.id"), nullable=True)
+    metadata_json = Column(Text, nullable=True)
+
+
 class AppLog(Base):
     __tablename__ = "app_logs"
 
