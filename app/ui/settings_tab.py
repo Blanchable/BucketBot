@@ -78,6 +78,68 @@ class SettingsTab(QWidget):
 
         layout.addWidget(live_group)
 
+        # --- Polymarket Credentials ---
+        creds_group = QGroupBox("Polymarket Credentials")
+        creds_group.setStyleSheet(
+            "QGroupBox { border: 1px solid #4a3000; } "
+            "QGroupBox::title { color: #ffaa00; }"
+        )
+        creds_form = QFormLayout(creds_group)
+
+        creds_note = QLabel(
+            "Enter your credentials here instead of editing .env manually. "
+            "Values are saved to .env when you click Save Settings. "
+            "Private key and secret fields are masked for safety."
+        )
+        creds_note.setWordWrap(True)
+        creds_note.setStyleSheet("color: #a0a0b0; font-size: 11px; padding-bottom: 4px;")
+        creds_form.addRow(creds_note)
+
+        self._cred_private_key = QLineEdit()
+        self._cred_private_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._cred_private_key.setPlaceholderText("0x... (required for live trading)")
+        creds_form.addRow("Private Key:", self._cred_private_key)
+
+        self._cred_api_key = QLineEdit()
+        self._cred_api_key.setPlaceholderText("(optional — derived from private key if blank)")
+        creds_form.addRow("API Key:", self._cred_api_key)
+
+        self._cred_api_secret = QLineEdit()
+        self._cred_api_secret.setEchoMode(QLineEdit.EchoMode.Password)
+        self._cred_api_secret.setPlaceholderText("(optional — derived from private key if blank)")
+        creds_form.addRow("API Secret:", self._cred_api_secret)
+
+        self._cred_passphrase = QLineEdit()
+        self._cred_passphrase.setEchoMode(QLineEdit.EchoMode.Password)
+        self._cred_passphrase.setPlaceholderText("(optional — derived from private key if blank)")
+        creds_form.addRow("Passphrase:", self._cred_passphrase)
+
+        self._cred_funder = QLineEdit()
+        self._cred_funder.setPlaceholderText("0x... (required only for proxy/Magic wallets)")
+        creds_form.addRow("Funder Address:", self._cred_funder)
+
+        self._cred_sig_type = QComboBox()
+        self._cred_sig_type.addItem("0 — EOA (MetaMask / hardware wallet)", 0)
+        self._cred_sig_type.addItem("1 — Magic (Polymarket email login)", 1)
+        self._cred_sig_type.addItem("2 — Proxy (browser extension / Gnosis Safe)", 2)
+        creds_form.addRow("Signature Type:", self._cred_sig_type)
+
+        creds_btn_row = QHBoxLayout()
+        self._cred_toggle_vis_btn = QPushButton("Show / Hide Secrets")
+        self._cred_toggle_vis_btn.setFixedWidth(160)
+        self._cred_toggle_vis_btn.clicked.connect(self._toggle_secret_visibility)
+        creds_btn_row.addWidget(self._cred_toggle_vis_btn)
+
+        self._cred_clear_btn = QPushButton("Clear All Credentials")
+        self._cred_clear_btn.setFixedWidth(160)
+        self._cred_clear_btn.setStyleSheet("color: #ff6666;")
+        self._cred_clear_btn.clicked.connect(self._clear_credentials)
+        creds_btn_row.addWidget(self._cred_clear_btn)
+        creds_btn_row.addStretch()
+        creds_form.addRow(creds_btn_row)
+
+        layout.addWidget(creds_group)
+
         # --- Topics ---
         topics_group = QGroupBox("Topic Filters")
         topics_form = QFormLayout(topics_group)
@@ -271,6 +333,15 @@ class SettingsTab(QWidget):
     def _load_settings(self):
         settings = get_settings(reload=True)
 
+        self._cred_private_key.setText(settings.poly_private_key or "")
+        self._cred_api_key.setText(settings.poly_api_key or "")
+        self._cred_api_secret.setText(settings.poly_api_secret or "")
+        self._cred_passphrase.setText(settings.poly_passphrase or "")
+        self._cred_funder.setText(settings.poly_funder_address or "")
+        sig_idx = self._cred_sig_type.findData(settings.poly_signature_type)
+        if sig_idx >= 0:
+            self._cred_sig_type.setCurrentIndex(sig_idx)
+
         self._topics_input.setText(settings.watched_topics)
         self._consensus_spin.setValue(settings.consensus_threshold)
         self._min_wallets_spin.setValue(settings.min_independent_wallets)
@@ -309,6 +380,21 @@ class SettingsTab(QWidget):
         try:
             settings = get_settings()
 
+            old_key = settings.poly_private_key
+            old_api = settings.poly_api_key
+
+            settings.poly_private_key = self._cred_private_key.text().strip() or None
+            settings.poly_api_key = self._cred_api_key.text().strip() or None
+            settings.poly_api_secret = self._cred_api_secret.text().strip() or None
+            settings.poly_passphrase = self._cred_passphrase.text().strip() or None
+            settings.poly_funder_address = self._cred_funder.text().strip() or None
+            settings.poly_signature_type = self._cred_sig_type.currentData()
+
+            creds_changed = (
+                settings.poly_private_key != old_key
+                or settings.poly_api_key != old_api
+            )
+
             settings.watched_topics = self._topics_input.text()
             settings.consensus_threshold = self._consensus_spin.value()
             settings.min_independent_wallets = self._min_wallets_spin.value()
@@ -341,8 +427,8 @@ class SettingsTab(QWidget):
                 if not settings.live_credentials_present:
                     QMessageBox.warning(
                         self, "Cannot Enable Live Mode",
-                        "Live trading requires at minimum POLY_PRIVATE_KEY in .env. "
-                        "API key/secret/passphrase can be derived if missing."
+                        "Live trading requires at minimum a Private Key.\n"
+                        "Enter it in the Polymarket Credentials section above."
                     )
                     self._live_enabled_check.setChecked(False)
                 else:
@@ -351,6 +437,12 @@ class SettingsTab(QWidget):
                 settings.app_mode = "paper"
 
             settings.save_to_env()
+
+            if creds_changed:
+                from app.providers.clob_client import reset_authenticated_clob_client
+                reset_authenticated_clob_client()
+
+            self._refresh_live_status()
             QMessageBox.information(self, "Settings Saved", "Settings have been saved to .env")
 
         except Exception as exc:
@@ -377,44 +469,76 @@ class SettingsTab(QWidget):
             self._kill_status_label.setText("Kill switch: INACTIVE")
             self._kill_status_label.setStyleSheet("color: #44ff44;")
 
+    # ---- Credential Helpers ----
+
+    def _toggle_secret_visibility(self):
+        """Toggle between masked and plain-text display for secret fields."""
+        fields = [self._cred_private_key, self._cred_api_secret, self._cred_passphrase]
+        currently_hidden = fields[0].echoMode() == QLineEdit.EchoMode.Password
+        new_mode = QLineEdit.EchoMode.Normal if currently_hidden else QLineEdit.EchoMode.Password
+        for f in fields:
+            f.setEchoMode(new_mode)
+
+    def _clear_credentials(self):
+        """Wipe all credential fields (does NOT save until Save Settings is clicked)."""
+        reply = QMessageBox.question(
+            self,
+            "Clear Credentials",
+            "Clear all credential fields?\n\n"
+            "This does NOT take effect until you click Save Settings.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._cred_private_key.clear()
+            self._cred_api_key.clear()
+            self._cred_api_secret.clear()
+            self._cred_passphrase.clear()
+            self._cred_funder.clear()
+            self._cred_sig_type.setCurrentIndex(0)
+
     # ---- Live Status Panel ----
 
     def _refresh_live_status(self):
-        """Update the live trading status indicators."""
+        """Update the live trading status indicators based on saved settings and UI state."""
         try:
             settings = get_settings()
 
+            has_pk = bool(self._cred_private_key.text().strip()) if hasattr(self, "_cred_private_key") else bool(settings.poly_private_key)
+            has_api = all([
+                self._cred_api_key.text().strip() if hasattr(self, "_cred_api_key") else settings.poly_api_key,
+                self._cred_api_secret.text().strip() if hasattr(self, "_cred_api_secret") else settings.poly_api_secret,
+                self._cred_passphrase.text().strip() if hasattr(self, "_cred_passphrase") else settings.poly_passphrase,
+            ])
+            funder = (self._cred_funder.text().strip() if hasattr(self, "_cred_funder") else settings.poly_funder_address) or ""
+
             if settings.app_mode != "live":
-                self._live_status_label.setText("LIVE DISABLED")
+                label_text = "LIVE DISABLED"
+                if has_pk:
+                    label_text += "  (credentials entered — enable live toggle to arm)"
+                self._live_status_label.setText(label_text)
                 self._live_status_label.setStyleSheet(
                     "font-size: 16px; font-weight: bold; padding: 8px; "
                     "background-color: #16213e; color: #a0a0b0; border-radius: 4px;"
                 )
-                self._live_wallet_label.setText("—")
-                self._live_cred_label.setText("Not configured")
-                self._live_conn_label.setText("—")
-                self._live_orders_label.setText("—")
-                self._live_positions_label.setText("—")
-                return
+            else:
+                self._live_status_label.setText("LIVE ARMED" if has_pk else "LIVE MODE (no key)")
+                self._live_status_label.setStyleSheet(
+                    "font-size: 16px; font-weight: bold; padding: 8px; "
+                    "background-color: #b30000; color: #ffffff; border-radius: 4px;"
+                )
 
-            self._live_status_label.setText("LIVE ARMED" if settings.live_credentials_present else "LIVE MODE (no key)")
-            self._live_status_label.setStyleSheet(
-                "font-size: 16px; font-weight: bold; padding: 8px; "
-                "background-color: #b30000; color: #ffffff; border-radius: 4px;"
-            )
-
-            if settings.poly_funder_address:
-                addr = settings.poly_funder_address
-                self._live_wallet_label.setText(f"{addr[:10]}...{addr[-6:]}" if len(addr) > 20 else addr)
-            elif settings.poly_private_key:
+            if funder:
+                self._live_wallet_label.setText(f"{funder[:10]}...{funder[-6:]}" if len(funder) > 20 else funder)
+            elif has_pk:
                 self._live_wallet_label.setText("(derived from private key)")
             else:
                 self._live_wallet_label.setText("NOT SET")
 
-            if settings.live_api_creds_present:
+            if has_api:
                 self._live_cred_label.setText("Explicit API key/secret/passphrase")
                 self._live_cred_label.setStyleSheet("color: #44ff44;")
-            elif settings.poly_private_key:
+            elif has_pk:
                 self._live_cred_label.setText("Will derive from private key")
                 self._live_cred_label.setStyleSheet("color: #ffaa00;")
             else:
@@ -438,11 +562,25 @@ class SettingsTab(QWidget):
             logger.debug("Live status refresh error: %s", exc)
 
     def _on_test_connection(self):
-        """Run a live connectivity test."""
-        settings = get_settings()
-        if not settings.poly_private_key:
-            QMessageBox.warning(self, "No Private Key", "POLY_PRIVATE_KEY is not set in .env")
+        """Run a live connectivity test using the current (possibly unsaved) credentials."""
+        pk = self._cred_private_key.text().strip()
+        if not pk:
+            QMessageBox.warning(
+                self, "No Private Key",
+                "Enter your Private Key in the Polymarket Credentials section first."
+            )
             return
+
+        settings = get_settings()
+        settings.poly_private_key = pk
+        settings.poly_api_key = self._cred_api_key.text().strip() or None
+        settings.poly_api_secret = self._cred_api_secret.text().strip() or None
+        settings.poly_passphrase = self._cred_passphrase.text().strip() or None
+        settings.poly_funder_address = self._cred_funder.text().strip() or None
+        settings.poly_signature_type = self._cred_sig_type.currentData()
+
+        from app.providers.clob_client import reset_authenticated_clob_client
+        reset_authenticated_clob_client()
 
         from app.providers.clob_client import get_authenticated_clob_client
         auth = get_authenticated_clob_client()
