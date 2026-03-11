@@ -1,4 +1,4 @@
-"""Wallets tab - manage wallet baskets."""
+"""Wallets tab - manage wallet baskets with auto-discovery support."""
 from __future__ import annotations
 
 import logging
@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget, QMessageBox, QCheckBox,
+    QVBoxLayout, QWidget, QMessageBox,
 )
 
 from app.services.wallet_registry_service import WalletRegistryService
@@ -50,12 +50,13 @@ class AddWalletDialog(QDialog):
 
 
 class WalletsTab(QWidget):
-    """Tab for managing wallet baskets."""
+    """Tab for managing wallet baskets with auto-discovery info."""
 
-    def __init__(self, parent=None):
+    def __init__(self, async_runner=None, parent=None):
         super().__init__(parent)
         self._svc = WalletRegistryService()
         self._scoring = WalletScoringService()
+        self._async_runner = async_runner
         self._setup_ui()
         self._refresh_timer = QTimer(self)
         self._refresh_timer.timeout.connect(self.refresh_table)
@@ -77,6 +78,16 @@ class WalletsTab(QWidget):
 
         toolbar.addStretch()
 
+        discover_btn = QPushButton("Discover Wallets Now")
+        discover_btn.setStyleSheet("color: #44ccff;")
+        discover_btn.clicked.connect(self._on_discover)
+        toolbar.addWidget(discover_btn)
+
+        rebuild_btn = QPushButton("Rebuild Baskets Now")
+        rebuild_btn.setStyleSheet("color: #ffaa00;")
+        rebuild_btn.clicked.connect(self._on_rebuild)
+        toolbar.addWidget(rebuild_btn)
+
         add_btn = QPushButton("Add Wallet")
         add_btn.clicked.connect(self._on_add_wallet)
         toolbar.addWidget(add_btn)
@@ -91,10 +102,10 @@ class WalletsTab(QWidget):
         layout.addLayout(toolbar)
 
         self._table = QTableWidget()
-        self._table.setColumnCount(10)
+        self._table.setColumnCount(11)
         self._table.setHorizontalHeaderLabels([
-            "Address", "Topic", "Age", "7d Score", "30d Score",
-            "Entry Quality", "Bot?", "Cluster", "Active", "Actions",
+            "Address", "Source", "Membership", "Topic", "Score",
+            "Win Rate 7d", "Edge 7d", "Bot?", "Cluster", "Reason", "Actions",
         ])
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._table.setAlternatingRowColors(True)
@@ -105,38 +116,75 @@ class WalletsTab(QWidget):
         try:
             topic = self._topic_filter.currentData()
             wallets = self._svc.get_all_wallets()
-            if topic:
-                wallets = [w for w in wallets if w.basket_topic == topic]
 
-            self._count_label.setText(f"{len(wallets)} wallets")
-            self._table.setRowCount(len(wallets))
+            rows = []
+            for w in wallets:
+                memberships = self._svc.get_memberships_for_wallet(w.id)
+                if topic:
+                    memberships = [m for m in memberships if m.topic == topic]
+                    if not memberships and w.basket_topic != topic:
+                        continue
 
-            for i, w in enumerate(wallets):
                 metric = self._scoring.get_latest_metric(w.id)
 
+                best_mbr = None
+                if memberships:
+                    for m in memberships:
+                        if m.status in ("accepted", "manual"):
+                            best_mbr = m
+                            break
+                    if not best_mbr:
+                        best_mbr = memberships[0]
+
+                rows.append((w, metric, best_mbr, memberships))
+
+            self._count_label.setText(f"{len(rows)} wallets")
+            self._table.setRowCount(len(rows))
+
+            for i, (w, metric, mbr, all_mbrs) in enumerate(rows):
                 self._table.setItem(i, 0, QTableWidgetItem(truncate_address(w.wallet_address)))
-                self._table.setItem(i, 1, QTableWidgetItem(w.basket_topic or "—"))
-                self._table.setItem(i, 2, QTableWidgetItem(fmt_age(w.first_seen_at)))
 
-                score_7d = fmt_pct(metric.win_proxy_7d) if metric and metric.win_proxy_7d is not None else "—"
-                score_30d = fmt_pct(metric.win_proxy_30d) if metric and metric.win_proxy_30d is not None else "—"
-                eq = fmt_pct(metric.avg_entry_quality_7d) if metric and metric.avg_entry_quality_7d is not None else "—"
+                source = "Auto" if w.auto_discovered else "Manual"
+                source_item = QTableWidgetItem(source)
+                if w.auto_discovered:
+                    source_item.setForeground(Qt.GlobalColor.cyan)
+                self._table.setItem(i, 1, source_item)
 
-                self._table.setItem(i, 3, QTableWidgetItem(score_7d))
-                self._table.setItem(i, 4, QTableWidgetItem(score_30d))
-                self._table.setItem(i, 5, QTableWidgetItem(eq))
+                status = mbr.status if mbr else "none"
+                status_item = QTableWidgetItem(status.capitalize())
+                color_map = {
+                    "accepted": Qt.GlobalColor.green,
+                    "manual": Qt.GlobalColor.blue,
+                    "candidate": Qt.GlobalColor.yellow,
+                    "rejected": Qt.GlobalColor.red,
+                }
+                if status in color_map:
+                    status_item.setForeground(color_map[status])
+                self._table.setItem(i, 2, status_item)
+
+                topics = ", ".join(m.topic for m in all_mbrs) if all_mbrs else (w.basket_topic or "—")
+                self._table.setItem(i, 3, QTableWidgetItem(topics))
+
+                score = fmt_pct(mbr.membership_score) if mbr and mbr.membership_score is not None else "—"
+                self._table.setItem(i, 4, QTableWidgetItem(score))
+
+                wr = fmt_pct(metric.win_proxy_7d) if metric and metric.win_proxy_7d is not None else "—"
+                self._table.setItem(i, 5, QTableWidgetItem(wr))
+
+                edge = fmt_pct(metric.avg_entry_quality_7d) if metric and metric.avg_entry_quality_7d is not None else "—"
+                self._table.setItem(i, 6, QTableWidgetItem(edge))
 
                 bot_item = QTableWidgetItem("Yes" if w.is_bot_suspect else "No")
                 if w.is_bot_suspect:
                     bot_item.setForeground(Qt.GlobalColor.red)
-                self._table.setItem(i, 6, bot_item)
+                self._table.setItem(i, 7, bot_item)
 
-                self._table.setItem(i, 7, QTableWidgetItem(w.cluster_id or "—"))
+                self._table.setItem(i, 8, QTableWidgetItem(w.cluster_id or "—"))
 
-                active_item = QTableWidgetItem("Yes" if w.is_active else "No")
-                if not w.is_active:
-                    active_item.setForeground(Qt.GlobalColor.gray)
-                self._table.setItem(i, 8, active_item)
+                reason = mbr.rejection_reason if mbr and mbr.rejection_reason else "—"
+                reason_item = QTableWidgetItem(reason[:40])
+                reason_item.setToolTip(reason)
+                self._table.setItem(i, 9, reason_item)
 
                 actions_widget = QWidget()
                 actions_layout = QHBoxLayout(actions_widget)
@@ -153,7 +201,7 @@ class WalletsTab(QWidget):
                 bot_btn.clicked.connect(lambda checked, wid=wallet_id: self._toggle_bot(wid))
                 actions_layout.addWidget(bot_btn)
 
-                self._table.setCellWidget(i, 9, actions_widget)
+                self._table.setCellWidget(i, 10, actions_widget)
 
         except Exception as exc:
             logger.error("Wallets table refresh failed: %s", exc)
@@ -176,6 +224,22 @@ class WalletsTab(QWidget):
             count = self._svc.import_from_csv(file_path)
             QMessageBox.information(self, "Import Complete", f"Imported {count} wallets.")
             self.refresh_table()
+
+    def _on_discover(self):
+        if self._async_runner:
+            async def _run():
+                from app.services.topic_basket_builder_service import TopicBasketBuilderService
+                builder = TopicBasketBuilderService()
+                await builder.build_all_topics()
+            self._async_runner(_run(), self.refresh_table)
+
+    def _on_rebuild(self):
+        if self._async_runner:
+            async def _run():
+                from app.services.topic_basket_builder_service import TopicBasketBuilderService
+                builder = TopicBasketBuilderService()
+                await builder.build_all_topics()
+            self._async_runner(_run(), self.refresh_table)
 
     def _toggle_wallet(self, wallet_id: int):
         self._svc.toggle_active(wallet_id)

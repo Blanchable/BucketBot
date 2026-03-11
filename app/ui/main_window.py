@@ -92,7 +92,7 @@ class MainWindow(QMainWindow):
         self._markets = MarketsTab(async_runner=self.run_async)
         self._tabs.addTab(self._markets, "Markets")
 
-        self._wallets = WalletsTab()
+        self._wallets = WalletsTab(async_runner=self.run_async)
         self._tabs.addTab(self._wallets, "Wallets")
 
         self._signals = SignalsTab()

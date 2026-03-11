@@ -1,28 +1,30 @@
-"""Service for managing the wallet registry."""
+"""Service for managing the wallet registry (manual + auto-discovered wallets)."""
 from __future__ import annotations
 
 import csv
 import io
 import logging
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from sqlalchemy import select, func
 
 from app.db.engine import get_db
-from app.db.models import Wallet
+from app.db.models import BasketMembership, Wallet
 from app.utils.time_utils import utcnow
 
 logger = logging.getLogger(__name__)
 
 
 class WalletRegistryService:
-    """Manages the curated wallet registry."""
+    """Manages the wallet registry with manual and auto-discovered wallets."""
 
     @staticmethod
     def normalize_address(addr: str) -> str:
         return addr.strip().lower()
+
+    # ------------------------------------------------------------------ #
+    # Manual wallet add (creates wallet + manual BasketMembership)
+    # ------------------------------------------------------------------ #
 
     def add_wallet(
         self,
@@ -30,7 +32,7 @@ class WalletRegistryService:
         basket_topic: str | None = None,
         notes: str | None = None,
     ) -> Wallet | None:
-        """Add a single wallet to the registry."""
+        """Add a wallet manually. Creates a 'manual' BasketMembership if topic given."""
         normalized = self.normalize_address(wallet_address)
         if not normalized:
             return None
@@ -43,6 +45,7 @@ class WalletRegistryService:
             if existing:
                 if basket_topic:
                     existing.basket_topic = basket_topic
+                    self._ensure_membership(session, existing.id, basket_topic, source="manual")
                 if notes:
                     existing.notes = notes
                 session.expunge(existing)
@@ -55,16 +58,84 @@ class WalletRegistryService:
                 basket_topic=basket_topic,
                 is_active=True,
                 is_bot_suspect=False,
+                auto_discovered=False,
+                discovery_source="manual",
                 notes=notes,
             )
             session.add(wallet)
             session.flush()
+
+            if basket_topic:
+                self._ensure_membership(session, wallet.id, basket_topic, source="manual")
+
             session.expunge(wallet)
-            logger.info("Added wallet %s to basket '%s'", normalized[:12], basket_topic or "unassigned")
+            logger.info("Manually added wallet %s to basket '%s'", normalized[:12], basket_topic or "unassigned")
             return wallet
 
+    # ------------------------------------------------------------------ #
+    # Auto-discovered wallet upsert
+    # ------------------------------------------------------------------ #
+
+    def upsert_discovered_wallet(
+        self,
+        wallet_address: str,
+        topic: str,
+        source_market_id: int | None = None,
+    ) -> int | None:
+        """
+        Upsert an auto-discovered wallet and create a candidate BasketMembership.
+        Returns the wallet ID, or None if the address is empty.
+        """
+        normalized = self.normalize_address(wallet_address)
+        if not normalized:
+            return None
+
+        with get_db() as session:
+            existing = session.execute(
+                select(Wallet).where(Wallet.normalized_wallet == normalized)
+            ).scalar_one_or_none()
+
+            if existing:
+                wallet_id = existing.id
+            else:
+                wallet = Wallet(
+                    wallet_address=wallet_address,
+                    normalized_wallet=normalized,
+                    first_seen_at=utcnow(),
+                    is_active=True,
+                    is_bot_suspect=False,
+                    auto_discovered=True,
+                    discovery_source=f"market:{source_market_id}" if source_market_id else "auto",
+                )
+                session.add(wallet)
+                session.flush()
+                wallet_id = wallet.id
+
+            mbr = session.execute(
+                select(BasketMembership).where(
+                    BasketMembership.wallet_id == wallet_id,
+                    BasketMembership.topic == topic,
+                )
+            ).scalar_one_or_none()
+
+            if not mbr:
+                mbr = BasketMembership(
+                    wallet_id=wallet_id,
+                    topic=topic,
+                    status="candidate",
+                    source="auto",
+                    source_market_id=source_market_id,
+                    discovered_at=utcnow(),
+                )
+                session.add(mbr)
+
+        return wallet_id
+
+    # ------------------------------------------------------------------ #
+    # CSV import
+    # ------------------------------------------------------------------ #
+
     def import_from_csv(self, file_path: str | Path) -> int:
-        """Import wallets from a CSV file. Expected columns: address, topic, notes."""
         path = Path(file_path)
         if not path.exists():
             logger.error("CSV file not found: %s", path)
@@ -86,7 +157,6 @@ class WalletRegistryService:
         return count
 
     def import_from_csv_text(self, csv_text: str) -> int:
-        """Import wallets from CSV string content."""
         count = 0
         reader = csv.DictReader(io.StringIO(csv_text))
         for row in reader:
@@ -98,6 +168,10 @@ class WalletRegistryService:
                 if result:
                     count += 1
         return count
+
+    # ------------------------------------------------------------------ #
+    # Queries
+    # ------------------------------------------------------------------ #
 
     @staticmethod
     def get_all_wallets() -> list[Wallet]:
@@ -115,6 +189,41 @@ class WalletRegistryService:
             result = session.execute(q).scalars().all()
             session.expunge_all()
             return list(result)
+
+    @staticmethod
+    def get_accepted_wallet_ids(topic: str) -> list[int]:
+        """Return wallet IDs with accepted or manual membership in a topic."""
+        with get_db() as session:
+            rows = session.execute(
+                select(BasketMembership.wallet_id).where(
+                    BasketMembership.topic == topic,
+                    BasketMembership.status.in_(["accepted", "manual"]),
+                )
+            ).scalars().all()
+            return list(rows)
+
+    @staticmethod
+    def get_memberships_for_topic(topic: str) -> list[BasketMembership]:
+        with get_db() as session:
+            result = session.execute(
+                select(BasketMembership).where(BasketMembership.topic == topic)
+                .order_by(BasketMembership.status, BasketMembership.membership_score.desc())
+            ).scalars().all()
+            session.expunge_all()
+            return list(result)
+
+    @staticmethod
+    def get_memberships_for_wallet(wallet_id: int) -> list[BasketMembership]:
+        with get_db() as session:
+            result = session.execute(
+                select(BasketMembership).where(BasketMembership.wallet_id == wallet_id)
+            ).scalars().all()
+            session.expunge_all()
+            return list(result)
+
+    # ------------------------------------------------------------------ #
+    # Updates
+    # ------------------------------------------------------------------ #
 
     @staticmethod
     def update_wallet(wallet_id: int, **kwargs) -> None:
@@ -154,3 +263,33 @@ class WalletRegistryService:
     def wallet_count() -> int:
         with get_db() as session:
             return session.execute(select(func.count(Wallet.id))).scalar() or 0
+
+    # ------------------------------------------------------------------ #
+    # Internal helpers
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _ensure_membership(session, wallet_id: int, topic: str, source: str = "manual") -> None:
+        """Create or upgrade a BasketMembership row for a manually added wallet."""
+        mbr = session.execute(
+            select(BasketMembership).where(
+                BasketMembership.wallet_id == wallet_id,
+                BasketMembership.topic == topic,
+            )
+        ).scalar_one_or_none()
+
+        now = utcnow()
+        if mbr:
+            if mbr.status not in ("accepted", "manual"):
+                mbr.status = "manual"
+                mbr.source = source
+                mbr.accepted_at = now
+        else:
+            session.add(BasketMembership(
+                wallet_id=wallet_id,
+                topic=topic,
+                status="manual",
+                source=source,
+                discovered_at=now,
+                accepted_at=now,
+            ))

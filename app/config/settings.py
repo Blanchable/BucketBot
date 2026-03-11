@@ -64,7 +64,20 @@ class AppSettings(BaseSettings):
     live_cancel_on_shutdown: bool = Field(default=True)
     live_require_confirmation: bool = Field(default=False)
 
+    # Auto-discovery and basket building
+    discovery_enabled: bool = Field(default=True)
+    discovery_refresh_seconds: int = Field(default=900, ge=60)
+    candidate_markets_per_topic: int = Field(default=10, ge=1)
+    candidate_wallets_per_market: int = Field(default=30, ge=1)
+    basket_max_wallets_per_topic: int = Field(default=50, ge=5)
+    basket_min_accepted_wallets: int = Field(default=4, ge=1)
+    require_resolved_history_for_acceptance: bool = Field(default=False)
+    allow_manual_wallets_without_age_gate: bool = Field(default=True)
+    cluster_one_wallet_per_topic: bool = Field(default=True)
+
     # Wallet scoring weights
+    # Column names win_proxy_* / entry_quality_* are legacy; actual computation
+    # now uses resolved_win_rate and avg_entry_edge respectively (see wallet_scoring_service.py).
     win_proxy_7d_weight: float = Field(default=0.25)
     win_proxy_30d_weight: float = Field(default=0.15)
     entry_quality_7d_weight: float = Field(default=0.25)

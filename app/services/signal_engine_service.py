@@ -1,17 +1,20 @@
-"""Core signal engine - detects basket consensus and generates trading signals."""
+"""Core signal engine - detects basket consensus and generates trading signals.
+
+Uses BasketMembership (accepted + manual) as the source of truth for topic baskets,
+NOT the legacy Wallet.basket_topic field.
+"""
 from __future__ import annotations
 
 import json
 import logging
-from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from sqlalchemy import select, func
 
 from app.config.settings import get_settings
 from app.db.engine import get_db
 from app.db.models import (
-    BasketSnapshot, Market, MarketPrice, Signal, Wallet, WalletTrade,
+    BasketMembership, BasketSnapshot, Market, MarketPrice, Signal, Wallet, WalletTrade,
 )
 from app.services.cluster_detection_service import ClusterDetectionService
 from app.utils.time_utils import utcnow
@@ -36,11 +39,22 @@ class SignalEngineService:
         with get_db() as session:
             cutoff = utcnow() - timedelta(seconds=settings.max_time_band_seconds)
 
+            # Source of truth: accepted/manual BasketMembership rows
+            accepted_ids = session.execute(
+                select(BasketMembership.wallet_id).where(
+                    BasketMembership.topic == topic,
+                    BasketMembership.status.in_(["accepted", "manual"]),
+                )
+            ).scalars().all()
+
+            if not accepted_ids:
+                return None
+
             active_wallets = session.execute(
                 select(Wallet).where(
+                    Wallet.id.in_(accepted_ids),
                     Wallet.is_active == True,
                     Wallet.is_bot_suspect == False,
-                    Wallet.basket_topic == topic,
                 )
             ).scalars().all()
 
@@ -55,18 +69,20 @@ class SignalEngineService:
                     WalletTrade.wallet_id.in_(wallet_ids),
                     WalletTrade.timestamp >= cutoff,
                     WalletTrade.price.isnot(None),
-                )
+                ).order_by(WalletTrade.timestamp.desc())
             ).scalars().all()
 
             if not recent_trades:
                 return None
 
+            # Keep most recent trade per wallet on this market
             wallet_directions: dict[int, dict] = {}
             for t in recent_trades:
                 wid = t.wallet_id
                 if wid not in wallet_directions:
+                    outcome = self._normalise_direction(t.outcome, t.side)
                     wallet_directions[wid] = {
-                        "side": t.outcome or t.side,
+                        "side": outcome,
                         "price": t.price,
                         "timestamp": t.timestamp.timestamp() if t.timestamp else 0,
                     }
@@ -83,9 +99,9 @@ class SignalEngineService:
             no_entries = []
             for wid, info in wallet_directions.items():
                 direction = (info["side"] or "").lower()
-                if direction in ("yes", "buy"):
+                if direction == "yes":
                     yes_entries.append(info)
-                elif direction in ("no", "sell"):
+                elif direction == "no":
                     no_entries.append(info)
 
             yes_count = len(yes_entries)
@@ -207,6 +223,7 @@ class SignalEngineService:
                 metadata_json=json.dumps({
                     "yes_count": yes_count, "no_count": no_count,
                     "independent_count": independent_count,
+                    "accepted_basket_size": len(accepted_ids),
                 }),
             )
             session.add(signal)
@@ -220,6 +237,19 @@ class SignalEngineService:
             )
             return signal
 
+    @staticmethod
+    def _normalise_direction(outcome: str | None, side: str | None) -> str:
+        """Map trade outcome + side to canonical 'yes' or 'no'."""
+        o = (outcome or "").lower().strip()
+        if o in ("yes", "no"):
+            return o
+        s = (side or "").lower().strip()
+        if s in ("buy", "yes"):
+            return "yes"
+        if s in ("sell", "no"):
+            return "no"
+        return "yes"
+
     def _save_snapshot(
         self, session, market, topic, wallet_directions, independent_count, cluster_adj,
         cooked, candidate, reason, band_w=None, band_t=None,
@@ -228,7 +258,7 @@ class SignalEngineService:
     ):
         total = len(wallet_directions)
         if yes_count is None:
-            yes_count = sum(1 for d in wallet_directions.values() if (d.get("side") or "").lower() in ("yes", "buy"))
+            yes_count = sum(1 for d in wallet_directions.values() if (d.get("side") or "").lower() == "yes")
         if no_count is None:
             no_count = total - yes_count
         if yes_pct is None:

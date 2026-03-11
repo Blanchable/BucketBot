@@ -65,14 +65,19 @@ class Wallet(Base):
     first_seen_at = Column(DateTime, default=func.now())
     first_trade_at = Column(DateTime, nullable=True)
     last_trade_at = Column(DateTime, nullable=True)
+    # Legacy field kept for backward compat; source of truth is now BasketMembership
     basket_topic = Column(String(128), nullable=True, index=True)
     is_active = Column(Boolean, default=True, index=True)
     is_bot_suspect = Column(Boolean, default=False)
     cluster_id = Column(String(128), nullable=True)
     notes = Column(Text, nullable=True)
+    auto_discovered = Column(Boolean, default=False)
+    discovery_source = Column(String(256), nullable=True)
+    last_profile_refresh_at = Column(DateTime, nullable=True)
 
     metrics = relationship("WalletMetric", back_populates="wallet", cascade="all, delete-orphan")
     trades = relationship("WalletTrade", back_populates="wallet", cascade="all, delete-orphan")
+    memberships = relationship("BasketMembership", back_populates="wallet", cascade="all, delete-orphan")
 
 
 class WalletMetric(Base):
@@ -258,6 +263,36 @@ class LivePosition(Base):
     entry_order_id = Column(Integer, ForeignKey("live_orders.id"), nullable=True)
     exit_order_id = Column(Integer, ForeignKey("live_orders.id"), nullable=True)
     metadata_json = Column(Text, nullable=True)
+
+
+class BasketMembership(Base):
+    """
+    Tracks whether a wallet is a candidate, accepted, rejected, or manual member
+    of a topic basket.  Source of truth for basket composition.
+    """
+    __tablename__ = "basket_memberships"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    wallet_id = Column(Integer, ForeignKey("wallets.id"), nullable=False, index=True)
+    topic = Column(String(128), nullable=False, index=True)
+    status = Column(String(32), default="candidate", nullable=False, index=True)
+    source = Column(String(32), default="auto", nullable=False)
+    source_market_id = Column(Integer, ForeignKey("markets.id"), nullable=True)
+    discovered_at = Column(DateTime, default=func.now())
+    evaluated_at = Column(DateTime, nullable=True)
+    accepted_at = Column(DateTime, nullable=True)
+    rejected_at = Column(DateTime, nullable=True)
+    rejection_reason = Column(String(512), nullable=True)
+    membership_score = Column(Float, nullable=True)
+    independent_cluster_key = Column(String(128), nullable=True)
+    evidence_json = Column(Text, nullable=True)
+
+    wallet = relationship("Wallet", back_populates="memberships")
+
+    __table_args__ = (
+        UniqueConstraint("wallet_id", "topic", name="uq_basket_membership_wallet_topic"),
+        Index("ix_basket_membership_topic_status", "topic", "status"),
+    )
 
 
 class AppLog(Base):
