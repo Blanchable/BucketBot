@@ -16,6 +16,7 @@ from app.services.paper_execution_service import ExecutionInterface, PaperExecut
 from app.services.price_service import PriceService
 from app.services.signal_engine_service import SignalEngineService
 from app.services.telemetry_service import get_telemetry
+from app.services.topic_basket_builder_service import TopicBasketBuilderService
 from app.services.wallet_scoring_service import WalletScoringService
 from app.services.wallet_trade_ingest_service import WalletTradeIngestService
 
@@ -37,10 +38,10 @@ class BackgroundScheduler:
         self._live_exec = LiveExecutionService()
         self._price_svc = PriceService()
         self._bot_svc = BotFilterService()
+        self._basket_builder = TopicBasketBuilderService()
         self._telemetry = get_telemetry()
 
     def _get_executor(self) -> ExecutionInterface:
-        """Return the active execution adapter based on current settings."""
         settings = get_settings()
         if settings.is_live and self._live_exec.is_armed:
             return self._live_exec
@@ -57,6 +58,7 @@ class BackgroundScheduler:
 
         self._tasks = [
             asyncio.create_task(self._market_loop()),
+            asyncio.create_task(self._basket_discovery_loop()),
             asyncio.create_task(self._wallet_trade_loop()),
             asyncio.create_task(self._metric_loop()),
             asyncio.create_task(self._signal_loop()),
@@ -66,54 +68,43 @@ class BackgroundScheduler:
         ]
 
     async def stop(self) -> None:
-        """Cancel all background tasks and shut down live executor if armed."""
         self._running = False
-
         if self._live_exec.is_armed:
             try:
                 await self._live_exec.shutdown()
             except Exception as exc:
                 logger.error("Live executor shutdown error: %s", exc)
-
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         logger.info("Background scheduler stopped")
 
     async def _arm_live_executor(self) -> None:
-        """Validate live credentials and arm the executor, falling back safely."""
         result = check_live_readiness()
-
         for w in result.warnings:
             logger.warning("Live readiness warning: %s", w)
-
         if not result.ready:
             for e in result.errors:
                 logger.error("Live readiness error: %s", e)
-            logger.error(
-                "LIVE MODE REQUESTED but readiness checks failed — "
-                "falling back to safe no-trade state"
-            )
-            settings = get_settings()
-            settings.kill_switch_active = True
+            logger.error("LIVE MODE REQUESTED but readiness checks failed — activating kill switch")
+            get_settings().kill_switch_active = True
             return
-
         ok, msg = self._live_exec.arm()
         if not ok:
             logger.error("Failed to arm live executor: %s — activating kill switch", msg)
-            settings = get_settings()
-            settings.kill_switch_active = True
+            get_settings().kill_switch_active = True
             return
-
         from app.providers.clob_client import get_authenticated_clob_client
         auth = get_authenticated_clob_client()
         reconcile_open_orders(auth)
         reconcile_positions()
-
         logger.warning("LIVE EXECUTION ARMED AND RECONCILED")
 
+    # ------------------------------------------------------------------ #
+    # Loops
+    # ------------------------------------------------------------------ #
+
     async def _market_loop(self) -> None:
-        """Periodically discover and refresh markets."""
         settings = get_settings()
         await asyncio.sleep(2)
         while self._running:
@@ -126,8 +117,31 @@ class BackgroundScheduler:
                 logger.error("Market refresh loop error: %s", exc)
             await asyncio.sleep(settings.market_refresh_seconds)
 
+    async def _basket_discovery_loop(self) -> None:
+        """
+        Discovers candidate wallets from topic markets, evaluates them,
+        and maintains topic baskets.  This is the core auto-discovery loop.
+        """
+        settings = get_settings()
+        await asyncio.sleep(15)
+        while self._running:
+            if not settings.discovery_enabled:
+                await asyncio.sleep(60)
+                continue
+            try:
+                results = await self._basket_builder.build_all_topics()
+                for r in results:
+                    logger.info(
+                        "Basket [%s]: accepted=%d, rejected=%d, candidates=%d",
+                        r["topic"], r["accepted"], r["rejected"], r["candidates_discovered"],
+                    )
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                logger.error("Basket discovery loop error: %s", exc)
+            await asyncio.sleep(settings.discovery_refresh_seconds)
+
     async def _wallet_trade_loop(self) -> None:
-        """Periodically ingest wallet trades."""
         settings = get_settings()
         await asyncio.sleep(10)
         while self._running:
@@ -140,7 +154,6 @@ class BackgroundScheduler:
             await asyncio.sleep(settings.wallet_refresh_seconds)
 
     async def _metric_loop(self) -> None:
-        """Periodically recompute wallet metrics, bot flags, and clusters."""
         settings = get_settings()
         await asyncio.sleep(20)
         while self._running:
@@ -156,7 +169,6 @@ class BackgroundScheduler:
             await asyncio.sleep(settings.metric_recalc_seconds)
 
     async def _signal_loop(self) -> None:
-        """Periodically evaluate markets for signals and execute via active adapter."""
         await asyncio.sleep(30)
         while self._running:
             try:
@@ -175,14 +187,12 @@ class BackgroundScheduler:
             await asyncio.sleep(30)
 
     async def _exit_check_loop(self) -> None:
-        """Periodically check positions for exit conditions."""
         await asyncio.sleep(15)
         while self._running:
             try:
                 paper_closed = await self._paper_exec.check_exits()
                 if paper_closed:
                     logger.info("Closed %d paper positions", paper_closed)
-
                 if self._live_exec.is_armed:
                     live_closed = await self._live_exec.check_exits()
                     if live_closed:
@@ -194,7 +204,6 @@ class BackgroundScheduler:
             await asyncio.sleep(15)
 
     async def _price_loop(self) -> None:
-        """Periodically refresh market prices."""
         await asyncio.sleep(5)
         while self._running:
             try:
@@ -206,7 +215,6 @@ class BackgroundScheduler:
             await asyncio.sleep(30)
 
     async def _telemetry_flush_loop(self) -> None:
-        """Periodically flush telemetry to DB."""
         while self._running:
             try:
                 self._telemetry.flush_to_db()

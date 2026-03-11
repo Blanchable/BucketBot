@@ -5,12 +5,15 @@ A local-first Windows desktop application that monitors Polymarket markets by to
 ## What It Does
 
 - **Discovers** active Polymarket markets and classifies them by topic (politics, crypto, macro, sports, etc.)
-- **Tracks** curated wallets organized into topic-based baskets
-- **Scores** wallets using recent performance, entry quality, and a composite trust score
+- **Auto-discovers** wallet addresses from recent market participant activity per topic
+- **Evaluates** candidate wallets through age, activity, bot-detection, and cluster gates
+- **Maintains** topic basket memberships automatically (candidate / accepted / rejected / manual)
+- **Scores** wallets using resolved win rate and entry edge (not fake proxies)
 - **Detects** independent basket consensus by de-clustering copycat wallets
 - **Rejects** signals when the market has already moved ("cooked" detection)
 - **Paper-trades** signals by default with realistic fill simulation
 - **Displays** everything in a clean desktop control panel with tables, stats, and logs
+- **Supports** manual wallet add/import as an override alongside auto-discovery
 
 ## Paper Mode vs Live Mode
 
@@ -137,6 +140,48 @@ wallet_basket_bot/
 | CSV exports | `exports/` |
 | Configuration | `.env` |
 
+## Auto-Discovery and Basket Membership
+
+The app **automatically discovers** wallets that trade on topic-relevant Polymarket markets.
+You do not need to manually seed wallets (though you can).
+
+### How it works
+
+1. The app fetches recent trades on active markets for each watched topic
+2. Wallet addresses are extracted and registered as **candidates**
+3. Each candidate is evaluated through sequential gates:
+   - **Age gate**: wallet must be at least `MIN_WALLET_AGE_DAYS` old
+   - **Activity gate**: must have at least `MIN_WALLET_TRADE_COUNT` trades
+   - **Bot gate**: rejected if detected as a bot (micro-trade spam, churn)
+   - **Cluster gate**: only the best-scoring wallet per copycat cluster is accepted
+   - **Performance gate** (optional): requires resolved market history
+4. Passing wallets become **accepted** members of the topic basket
+5. The signal engine only uses accepted (and manual) members
+
+### Membership states
+
+| Status | Meaning |
+|--------|---------|
+| `candidate` | Discovered but not yet evaluated or not passing gates |
+| `accepted` | Passed all gates, included in signal evaluation |
+| `rejected` | Failed one or more gates (reason stored) |
+| `manual` | Manually added by user, always included |
+
+### Manual override
+
+Manually added wallets (via Add Wallet or Import CSV) are assigned `manual` membership
+status and are always included in signal evaluation regardless of gates.
+
+### Scoring
+
+Wallet scoring uses **real resolved market data**:
+- `resolved_win_rate_7d/30d`: wins / resolved bets (not a proxy)
+- `avg_entry_edge_7d/30d`: how much better than final price the wallet entered
+- `unresolved_markout`: mark-to-market for open positions (clearly labeled, not called win rate)
+
+Legacy DB column names (`win_proxy_*`, `avg_entry_quality_*`) are preserved for backward
+compatibility but the actual computation is corrected.
+
 ## How to Import Wallets
 
 ### From CSV
@@ -220,6 +265,14 @@ MIN_INDEPENDENT_WALLETS=4
 | `MAX_OPEN_POSITIONS` | `10` | Maximum simultaneous open positions |
 | `MAX_DAILY_LOSS` | `100.0` | Daily loss limit in USD |
 | `SIGNAL_COOLDOWN_SECONDS` | `1800` | Minimum seconds between signals per market |
+| `DISCOVERY_ENABLED` | `true` | Enable auto-discovery of wallets from markets |
+| `DISCOVERY_REFRESH_SECONDS` | `900` | How often to run basket discovery |
+| `CANDIDATE_MARKETS_PER_TOPIC` | `10` | Markets to scan per topic per cycle |
+| `CANDIDATE_WALLETS_PER_MARKET` | `30` | Max wallets to extract per market |
+| `BASKET_MAX_WALLETS_PER_TOPIC` | `50` | Max accepted wallets per topic |
+| `BASKET_MIN_ACCEPTED_WALLETS` | `4` | Min accepted wallets before signals fire |
+| `REQUIRE_RESOLVED_HISTORY_FOR_ACCEPTANCE` | `false` | Require resolved win rate data |
+| `CLUSTER_ONE_WALLET_PER_TOPIC` | `true` | Keep only best wallet per copycat cluster |
 | `LIVE_ORDER_TYPE` | `GTC` | Order type: GTC, FOK, or FAK |
 | `LIVE_DEFAULT_SIZE` | `5.0` | Default live position size in shares |
 | `LIVE_MAX_SLIPPAGE_BPS` | `100` | Max price slippage in basis points |

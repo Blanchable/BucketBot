@@ -10,6 +10,7 @@ from app.services.risk_service import RiskService
 from app.services.bot_filter_service import BotFilterService
 from app.services.price_service import PriceService
 from app.services.telemetry_service import TelemetryService, get_telemetry
+from app.services.topic_basket_builder_service import TopicBasketBuilderService
 from app.services.live_helpers import (
     LiveRiskService, LiveReadinessResult, check_live_readiness,
     get_live_open_order_count, get_live_open_position_count, get_live_daily_pnl,
@@ -22,6 +23,7 @@ __all__ = [
     "PaperExecutionService", "LiveExecutionService", "ExecutionInterface",
     "RiskService", "LiveRiskService", "BotFilterService", "PriceService",
     "TelemetryService", "get_telemetry",
+    "TopicBasketBuilderService",
     "LiveReadinessResult", "check_live_readiness",
     "get_live_open_order_count", "get_live_open_position_count", "get_live_daily_pnl",
 ]
